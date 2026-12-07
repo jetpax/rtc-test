@@ -21,12 +21,15 @@
 <h1>WebRTC direct test</h1>
 <p>Reaches a botIQ board over a WebRTC data channel, with no signaling, from this HTTPS page.</p>
 
-<h2>1. This page's fingerprint</h2>
+<h2>1. Pairing</h2>
+<p id="pairing">…</p>
+
+<h2>This page's fingerprint</h2>
 <code class="fp" id="fp">making a certificate…</code>
 <button class="light" id="copyfp">Copy fingerprint</button>
 
 <h2>2. Token</h2>
-<input id="tok" placeholder="Paste the test token" autocomplete="off" autocapitalize="off" spellcheck="false">
+<input id="tok" placeholder="Pair from the reader's QR code, or paste a token" autocomplete="off" autocapitalize="off" spellcheck="false">
 
 <h2>3. Run</h2>
 <button id="connect">Connect</button>
@@ -56,6 +59,44 @@ try {
   if (m) card = JSON.parse(atob(decodeURIComponent(m[1]).replace(/-/g, '+').replace(/_/g, '/')))
 } catch (e) { log('card unreadable:', e.message) }
 log(card ? `card: ${card.ip}:${card.port}` : 'no card in the link')
+
+// A pairing link also carries a one-time secret. The page proves it saw the secret, bound to
+// its own certificate, and the board answers with a token of its own for this page
+const fromB64url = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
+let pairSecret = null
+{ const m = location.hash.match(/pair=([^&]+)/); if (m) pairSecret = fromB64url(decodeURIComponent(m[1])) }
+const tokenKey = () => 'token:' + (card ? card.fp : '')
+const savedToken = () => localStorage.getItem(tokenKey())
+function showPairing() {
+  $('pairing').textContent = savedToken() ? 'Paired with this board. Connect, then run the bench.'
+    : pairSecret ? 'Ready to pair: press Connect.'
+    : 'Not paired. Open this page from the reader\'s QR code, or paste a token below.'
+  if (savedToken()) $('tok').value = savedToken()
+}
+showPairing()
+
+async function pair() {
+  const mine = Uint8Array.from(fpOf(cert).split(':'), h => parseInt(h, 16))
+  const msg = new Uint8Array([...new TextEncoder().encode('calmpilot-pair:'), ...mine])
+  const key = await crypto.subtle.importKey('raw', pairSecret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, msg))
+  const reply = new Promise((ok, no) => {
+    const t = setTimeout(() => no(new Error('no answer to pairing')), 10000)
+    dc.onmessage = e => {
+      const f = typeof e.data === 'string' ? e.data : new TextDecoder().decode(e.data)
+      if (f.startsWith('{"paired"')) { clearTimeout(t); ok(JSON.parse(f).paired) }
+    }
+  })
+  log('pairing')
+  dc.send('pair:' + [...mac].map(b => b.toString(16).padStart(2, '0')).join(''))
+  const token = await reply
+  pairSecret = null
+  history.replaceState(null, '', location.pathname + '#card=' + location.hash.match(/card=([^&]+)/)[1])
+  if (!token) { log('the board refused pairing: show a new QR code on the reader and scan it again'); showPairing(); return }
+  localStorage.setItem(tokenKey(), token)
+  log('paired; token saved')
+  showPairing()
+}
 
 async function copy(text, what) {
   try { await navigator.clipboard.writeText(text); log(`copied ${what}`) }
@@ -118,7 +159,11 @@ async function connect() {
   pc.onconnectionstatechange = () => log('connection', pc.connectionState)
   dc = pc.createDataChannel('mcp', { ordered: true })
   dc.binaryType = 'arraybuffer'
-  dc.onopen = () => { log('data channel open'); $('run').disabled = false }
+  dc.onopen = async () => {
+    log('data channel open')
+    if (pairSecret) await pair().catch(e => log('error', e.message))
+    $('run').disabled = false
+  }
   dc.onclose = () => { log('data channel closed'); $('run').disabled = true }
   const offer = await pc.createOffer()
   const munged = offer.sdp
