@@ -276,11 +276,16 @@ async function bench(token, MB, parts) {
       if (p.s === 0 && p.t === 2) { log(`RESULT phone->board ${kb} KB frames: ${p.seq} B, ${kbs(p.seq, performance.now() - s)} KB/s`); break }
     }
   }
+  let testPath
   {
-    // The file the read below checks: written here, so any board has it
+    // The file the read below checks: written here, so any board has it. On the card where
+    // there is one: a reader's own flash may not hold 1 MB
+    let card = false
+    try { card = !!(await tool('fs_stat', { path: '/sd' })) } catch (e) {}
+    testPath = card ? '/sd/wss_test.bin' : '/wss_test.bin'
     const chunk = 16384, size = 1 << 20
     const s = performance.now()
-    const info = await tool('stream_open', { kind: 'file_write', path: '/wss_test.bin', chunk })
+    const info = await tool('stream_open', { kind: 'file_write', path: testPath, chunk })
     const sid = info.stream
     let limit = info.credit, off = 0
     const blk = new Uint8Array(chunk)
@@ -304,11 +309,11 @@ async function bench(token, MB, parts) {
       const p = parse(f)
       if (p.s === sid && p.t === 2) { if (p.count) throw new Error('file write failed'); break }
     }
-    log(`RESULT MCP file write ${size} B, 16 KB chunks: ${kbs(size, performance.now() - s)} KB/s`)
+    log(`RESULT MCP file write ${size} B to ${testPath}, 16 KB chunks: ${kbs(size, performance.now() - s)} KB/s`)
   }
   {
     const s = performance.now()
-    const sid = (await tool('stream_open', { kind: 'file_read', path: '/wss_test.bin', chunk: 16384 })).stream
+    const sid = (await tool('stream_open', { kind: 'file_read', path: testPath, chunk: 16384 })).stream
     let got = 0, ok = true
     for (;;) {
       const f = await nextF()
@@ -320,6 +325,7 @@ async function bench(token, MB, parts) {
     }
     log(`RESULT MCP file read ${got} B, 16 KB chunks: ${kbs(got, performance.now() - s)} KB/s, intact ${ok && got === 1 << 20}`)
   }
+  try { await tool('fs_rm', { path: testPath }) } catch (e) {}
   log('bench done')
 }
 
