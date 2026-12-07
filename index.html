@@ -223,7 +223,10 @@ async function bench(token, MB, parts) {
     dc.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }))
     for (;;) { const f = await nextF(); if (typeof f === 'string' && JSON.parse(f).id === id) return JSON.parse(f) }
   }
-  const tool = async (name, args) => JSON.parse((await call('tools/call', { name, arguments: args })).result.content[0].text)
+  const tool = async (name, args) => {
+    const text = (await call('tools/call', { name, arguments: args })).result.content[0].text
+    try { return JSON.parse(text) } catch (e) { throw new Error(`${name}: ${text.trim().split('\n').pop()}`) }
+  }
   await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'rtc-test', version: '0' } })
   dc.send(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))
   log('MCP initialized; echo next')
@@ -272,6 +275,36 @@ async function bench(token, MB, parts) {
       const p = parse(f)
       if (p.s === 0 && p.t === 2) { log(`RESULT phone->board ${kb} KB frames: ${p.seq} B, ${kbs(p.seq, performance.now() - s)} KB/s`); break }
     }
+  }
+  {
+    // The file the read below checks: written here, so any board has it
+    const chunk = 16384, size = 1 << 20
+    const s = performance.now()
+    const info = await tool('stream_open', { kind: 'file_write', path: '/wss_test.bin', chunk })
+    const sid = info.stream
+    let limit = info.credit, off = 0
+    const blk = new Uint8Array(chunk)
+    while (off < size) {
+      while (off + chunk > limit) {
+        const f = await nextF(60000)
+        if (typeof f === 'string') continue
+        const p = parse(f)
+        if (p.s !== sid) continue
+        if (p.t === 1) limit = p.seq
+        else if (p.t === 2) throw new Error('file write refused at ' + off)
+      }
+      for (let i = 0; i < chunk; i++) blk[i] = (off + i) & 255
+      dc.send(hdr(0, sid, 0, off, blk))
+      off += chunk
+    }
+    dc.send(hdr(2, sid, 0, off))
+    for (;;) {
+      const f = await nextF(60000)
+      if (typeof f === 'string') continue
+      const p = parse(f)
+      if (p.s === sid && p.t === 2) { if (p.count) throw new Error('file write failed'); break }
+    }
+    log(`RESULT MCP file write ${size} B, 16 KB chunks: ${kbs(size, performance.now() - s)} KB/s`)
   }
   {
     const s = performance.now()
