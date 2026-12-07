@@ -52,19 +52,34 @@ function log(...a) {
 }
 log(navigator.userAgent)
 
-// The board's card comes in the link's fragment, which never reaches the web server
-let card = null
+// The board's card comes in the link's fragment, which never reaches the web server. A board's
+// own link (botIQ's webrtc_direct) is #p=: its address (4 bytes), its certificate's fingerprint
+// (32) and, to pair, a one-time secret, in base64url; its port and ICE credentials are fixed.
+// The bench's (#card=, with pair=) is the JSON card
+const fromB64url = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
+const toB64url = b => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const hex2 = b => [...b].map(x => x.toString(16).padStart(2, '0').toUpperCase())
+let card = null, pairSecret = null, home = null
 try {
+  const p = location.hash.match(/[#&]p=([^&]+)/)
   const m = location.hash.match(/card=([^&]+)/)
-  if (m) card = JSON.parse(atob(decodeURIComponent(m[1]).replace(/-/g, '+').replace(/_/g, '/')))
-} catch (e) { log('card unreadable:', e.message) }
+  if (p) {
+    const b = fromB64url(decodeURIComponent(p[1]))
+    card = { ip: [...b.subarray(0, 4)].join('.'), port: 45000, fp: hex2(b.subarray(4, 36)).join(':'),
+             ufrag: 'cpbd', pwd: 'calmpilotdirectboard0001', setup: 'passive' }
+    if (b.length > 36) pairSecret = b.subarray(36)
+    home = '#p=' + toB64url(b.subarray(0, 36))
+  } else if (m) {
+    card = JSON.parse(atob(decodeURIComponent(m[1]).replace(/-/g, '+').replace(/_/g, '/')))
+    const s = location.hash.match(/pair=([^&]+)/)
+    if (s) pairSecret = fromB64url(decodeURIComponent(s[1]))
+    home = '#card=' + m[1]
+  }
+} catch (e) { log('link unreadable:', e.message) }
 log(card ? `card: ${card.ip}:${card.port}` : 'no card in the link')
 
 // A pairing link also carries a one-time secret. The page proves it saw the secret, bound to
 // its own certificate, and the board answers with a token of its own for this page
-const fromB64url = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
-let pairSecret = null
-{ const m = location.hash.match(/pair=([^&]+)/); if (m) pairSecret = fromB64url(decodeURIComponent(m[1])) }
 const tokenKey = () => 'token:' + (card ? card.fp : '')
 const savedToken = () => localStorage.getItem(tokenKey())
 function showPairing() {
@@ -91,7 +106,7 @@ async function pair() {
   dc.send('pair:' + [...mac].map(b => b.toString(16).padStart(2, '0')).join(''))
   const token = await reply
   pairSecret = null
-  history.replaceState(null, '', location.pathname + '#card=' + location.hash.match(/card=([^&]+)/)[1])
+  history.replaceState(null, '', location.pathname + home)
   if (!token) { log('the board refused pairing: show a new QR code on the reader and scan it again'); showPairing(); return }
   localStorage.setItem(tokenKey(), token)
   log('paired; token saved')
